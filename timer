@@ -1,0 +1,174 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: Fian Vale <fianvale@proton.me>
+# SPDX-License-Identifier: MIT
+
+# MIT License
+#
+# Copyright Fian Vale <fianvale@proton.me>
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+set -e
+
+# Time.
+TIMER_T="$1"
+# Message.
+TIMER_M="$2"
+# A number of ':' separators.
+TIMER_N=0
+
+# Alignment for the time. Right by default, left if TIMER_T starts with '-'.
+# The variable itself is directly used in printf.
+TIMER_P="${TIMER_T#?}"
+TIMER_P="${TIMER_T%"${TIMER_P:-"$TIMER_T"}"}"
+[ "$TIMER_P" = "-" ] || TIMER_P=""
+# Remove the dash from TIMER_T to simplify parsing.
+[ "$TIMER_P" = "-" ] && TIMER_T="${TIMER_T#'-'}"
+
+# Zero-fill formatting for the leftmost component: "02" if TIMER_T starts
+# with "0" and the leftmost component has at least two digits, otherwise empty.
+TIMER_C="${TIMER_T#?}"
+TIMER_C="${TIMER_T%"${TIMER_C:-"$TIMER_T"}"}"
+TIMER_Z="${TIMER_T%%':'*}"
+[ "$TIMER_C" = "0" ] && [ ${#TIMER_Z} -ge 2 ] && TIMER_Z="02" || TIMER_Z=""
+
+##### Validate
+
+# TIMER_T must be provided, otherwise print help.
+if [ -z "$TIMER_T" ]; then
+    printf "%s\n" \
+        "timer TIME MESSAGE?" \
+        "" \
+        "A POSIX-compliant implementation of countdown for scripting." \
+        "It is meant for visual status update and approximate delays." \
+        "" \
+        "Parameters:" \
+        "  TIME       The countdown value. The format is '[-]HH:MM:SS'." \
+        "             '-' switches alignment from right (static) to left (dynamic)." \
+        "             ':' is a component delimiter:" \
+        "              * Components can be omitted or empty. For example, 4 minutes can be set as:"\
+        "                '240', '04:00', '4:00', ':4:00', even '00::240'." \
+        "              * As seen above, the component value may exceed 59 regardless of formatting." \
+        "                '240' will remain '240', '0:240' will turn into '4:00', when printed." \
+        "              * The number of delimiters determines the output. For example, '::10' will" \
+        "                result in '00:00:10', and '10' will result in just '10'." \
+        "             If the leftmost component starts with '0', it will be zero-filled." \
+        "             Other components are always zero-filled." \
+        "  MESSAGE    An optional message to print in front of the timer. Printed as-is." \
+        "" \
+        1>&2;
+    exit 1
+fi
+
+# TIMER_T must contain only ':' and digits (leading dash removed).
+i=0
+s="$TIMER_T"
+while [ -n "$s" ]; do
+    t="${s#?}"
+    c="${s%"$t"}"
+    s="$t"
+    i=$(($i + 1))
+    case "$c" in
+        [0123456789])
+            continue
+            ;;
+        ':')
+            TIMER_N=$(($TIMER_N + 1))
+            continue
+            ;;
+        *)
+            printf "timer: Invalid character '$c' at index $i.\n" 1>&2
+            exit 1
+            ;;
+    esac
+done
+
+# TIMER_N must have at most two ':' separators.
+if [ "$TIMER_N" -gt 3 ]; then
+    printf "timer: Time must have at most two ':' separators.\n" 1>&2
+    exit 1
+fi
+
+##### Split
+
+# Time components, roles depend on the number of separators.
+TIMER_0="${TIMER_T%%':'*}"
+TIMER_2="${TIMER_T##*':'}"
+TIMER_1="${TIMER_T#"$TIMER_0:"}"
+TIMER_1="${TIMER_1%":$TIMER_2"}"
+
+# Strip any leading zeros.
+TIMER_0="${TIMER_0#"${TIMER_0%%[!0]*}"}"
+TIMER_1="${TIMER_1#"${TIMER_1%%[!0]*}"}"
+TIMER_2="${TIMER_2#"${TIMER_2%%[!0]*}"}"
+
+# Ensure values not empty.
+TIMER_0="${TIMER_0:-"0"}"
+TIMER_1="${TIMER_1:-"0"}"
+TIMER_2="${TIMER_2:-"0"}"
+
+##### Print
+
+# Remaining time in seconds.
+TIMER_R=0
+# Time formatting function.
+TIMER_F=""
+
+# Format "S".
+timer_fs() {
+    printf "%${TIMER_Z}d" "$TIMER_R"
+}
+
+# Format "M:S".
+timer_fms() {
+    printf "%${TIMER_Z}d:%02d" $(($TIMER_R / 60)) $(($TIMER_R % 60))
+}
+
+# Format "H:M:S".
+timer_fhms() {
+    printf "%${TIMER_Z}d:%02d:%02d" $(($TIMER_R / 3600)) $(($TIMER_R / 60 % 60)) $(($TIMER_R % 60))
+}
+
+# Configure based on the number of separators.
+case "$TIMER_N" in
+    0)
+        TIMER_R=$TIMER_0
+        TIMER_F="timer_fs"
+        ;;
+    1)
+        TIMER_R=$(($TIMER_0 * 60 + $TIMER_1))
+        TIMER_F="timer_fms"
+        ;;
+    2)
+        TIMER_R=$(($TIMER_0 * 3600 + $TIMER_1 * 60 + $TIMER_2))
+        TIMER_F="timer_fhms"
+        ;;
+esac
+
+# Fill width for the time string to make sure it is properly overwritten.
+TIMER_W="$($TIMER_F)"
+TIMER_W=${#TIMER_W}
+
+# Printing loop.
+while [ "$TIMER_R" != "0" ]; do
+    printf "\r%s%$TIMER_P*s" "$TIMER_M" "$TIMER_W" "$($TIMER_F)"
+    TIMER_R=$(($TIMER_R - 1))
+    sleep 1
+done
+printf "\r%s%$TIMER_P*s\n" "$TIMER_M" "$TIMER_W" "$($TIMER_F)"
